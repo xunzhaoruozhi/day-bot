@@ -1,0 +1,6 @@
+{
+  "name": "Day OS",
+  "description": "本地优先的个人 AI 操作系统高保真交互原型，涵盖身体管理、计划维护、日常任务、资产管理、应用中心与统一 AI 助手。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

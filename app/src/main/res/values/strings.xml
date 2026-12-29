@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Day OS</string>
+    <string name="app_tagline">个人 AI 操作系统 · 本地优先</string>
+    <string name="nav_home">首页</string>
+    <string name="nav_plan">计划</string>
+    <string name="nav_ai">AI 助手</string>
+    <string name="nav_apps">应用</string>
+    <string name="nav_profile">我的</string>
+    <string name="cd_back">返回</string>
+    <string name="cd_notifications">通知中心</string>
+    <string name="cd_ai_avatar">Day OS AI 助手</string>
+    <string name="cd_add">新增</string>
+    <string name="cd_send">发送消息</string>
+    <string name="cd_privacy_shield">本地隐私保护</string>
+</resources>
