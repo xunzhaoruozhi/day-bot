@@ -13,6 +13,7 @@ import com.example.core.event.DomainEventBus
 import com.example.core.hardware.GpsWorkoutTracker
 import com.example.core.hardware.LiveWorkoutTelemetry
 import com.example.core.hardware.SleepSessionSummary
+import com.example.core.network.XiachufangRecipeClient
 import com.example.core.result.AppResult
 import com.example.core.result.DayOsError
 import com.example.core.result.runStorageSafe
@@ -32,6 +33,7 @@ import com.example.data.BodyState
 import com.example.data.CalendarDayMark
 import com.example.data.ChannelIntegrationConfig
 import com.example.data.DailyPlanItem
+import com.example.data.DailyTaskStatusRecord
 import com.example.data.DiaryEntry
 import com.example.data.DietExerciseLog
 import com.example.data.ExtensionModulesState
@@ -52,6 +54,7 @@ import com.example.data.PlanDayStatus
 import com.example.data.PlanState
 import com.example.data.ProjectItem
 import com.example.data.ProjectMilestone
+import com.example.data.RecipeDetail
 import com.example.data.SleepAudioEventRecord
 import com.example.data.SleepOverview
 import com.example.data.StorageItem
@@ -607,6 +610,56 @@ class LocalBodyRepository(
         runStorageSafe("删除饮食或运动记录失败") {
             if (type == "饮食") dao.deleteDietLogById(logId) else dao.deleteExerciseLogById(logId)
         }
+
+    override fun observeSavedRecipes(): Flow<List<RecipeDetail>> =
+        dao.observeSavedRecipes().map { list ->
+            list.map { e ->
+                RecipeDetail(
+                    id = e.id,
+                    name = e.name,
+                    description = e.description,
+                    url = e.sourceUrl,
+                    authorName = e.authorName,
+                    authorLocation = e.authorLocation,
+                    coverUrl = e.coverUrl,
+                    ingredients = XiachufangRecipeClient.deserializeIngredients(e.ingredientsJson),
+                    steps = XiachufangRecipeClient.deserializeSteps(e.stepsJson),
+                    estimatedKcal = e.estimatedKcal,
+                    isSaved = true
+                )
+            }
+        }
+
+    override suspend fun toggleSaveRecipe(recipe: RecipeDetail): AppResult<Boolean> =
+        runStorageSafe("更新菜谱收藏状态失败") {
+            val existing = dao.getSavedRecipeOnce(recipe.id)
+            if (existing != null) {
+                dao.deleteSavedRecipeById(recipe.id)
+                false
+            } else {
+                dao.upsertSavedRecipe(
+                    com.example.data.local.entity.SavedRecipeEntity(
+                        id = recipe.id,
+                        name = recipe.name,
+                        authorName = recipe.authorName,
+                        authorLocation = recipe.authorLocation,
+                        description = recipe.description,
+                        coverUrl = recipe.coverUrl,
+                        sourceUrl = recipe.url,
+                        ingredientsJson = XiachufangRecipeClient.serializeIngredients(recipe.ingredients),
+                        stepsJson = XiachufangRecipeClient.serializeSteps(recipe.steps),
+                        estimatedKcal = recipe.estimatedKcal,
+                        savedAtMs = TimeSpec.nowEpochMs()
+                    )
+                )
+                true
+            }
+        }
+
+    override suspend fun deleteSavedRecipe(recipeId: String): AppResult<Unit> =
+        runStorageSafe("移除收藏菜谱失败") {
+            dao.deleteSavedRecipeById(recipeId)
+        }
 }
 
 private data class Quadruple<A, B, C, D>(
@@ -750,7 +803,8 @@ class LocalTaskRepository(
                 priority = runCatching { TaskPriority.valueOf(it.priority) }.getOrDefault(TaskPriority.MEDIUM),
                 repeatRule = it.repeatRule,
                 reminderEnabled = it.reminderEnabled,
-                completed = it.completed
+                completed = it.completed,
+                scheduledDate = it.scheduledDate
             )
         }
     }
@@ -768,6 +822,23 @@ class LocalTaskRepository(
         }
     }
 
+    override fun observeDailyStatuses(): Flow<List<DailyTaskStatusRecord>> =
+        dao.observeDailyStatuses().map { list ->
+            list.map {
+                DailyTaskStatusRecord(
+                    localDate = it.localDate,
+                    monthKey = it.monthKey,
+                    completedCount = it.completedCount,
+                    totalCount = it.totalCount,
+                    statusCode = it.statusCode,
+                    waterMl = it.waterMl,
+                    dietKcal = it.dietKcal,
+                    sleepScore = it.sleepScore,
+                    note = it.note
+                )
+            }
+        }
+
     override suspend fun getTasksOnce(): List<TaskItem> = observeTasks().first()
 
     override suspend fun toggleTask(taskId: String): AppResult<Int> = runStorageSafe("更新任务状态失败") {
@@ -779,6 +850,7 @@ class LocalTaskRepository(
                 completedAtMs = if (nextDone) TimeSpec.nowEpochMs() else null
             )
         )
+        syncDailyStatusForDate(existing.scheduledDate)
         val total = dao.countTasks().coerceAtLeast(1)
         val done = dao.countCompletedTasks()
         ((done * 100) / total).coerceIn(0, 100)
@@ -790,14 +862,31 @@ class LocalTaskRepository(
         timeLabel: String,
         priority: TaskPriority,
         repeatRule: String
+    ): AppResult<String> = addTaskForDate(
+        scheduledDate = TimeSpec.todayIso(),
+        title = title,
+        category = category,
+        timeLabel = timeLabel,
+        priority = priority,
+        repeatRule = repeatRule
+    )
+
+    override suspend fun addTaskForDate(
+        scheduledDate: String,
+        title: String,
+        category: String,
+        timeLabel: String,
+        priority: TaskPriority,
+        repeatRule: String
     ): AppResult<String> = runStorageSafe("创建任务失败") {
         val now = TimeSpec.nowEpochMs()
         val id = IdGenerator.newId("tsk")
+        val targetDate = scheduledDate.ifBlank { TimeSpec.todayIso(now) }
         dao.upsertTask(
             TaskEntity(
                 id = id,
                 title = title.trim(),
-                scheduledDate = TimeSpec.todayIso(now),
+                scheduledDate = targetDate,
                 timeLabel = timeLabel,
                 category = category,
                 priority = priority.name,
@@ -808,7 +897,97 @@ class LocalTaskRepository(
                 createdAtMs = now
             )
         )
+        syncDailyStatusForDate(targetDate)
         id
+    }
+
+    override suspend fun carryOverUnfinishedTasks(fromDate: String, toDate: String): AppResult<Int> =
+        runStorageSafe("顺延未完成任务失败") {
+            val fromTasks = dao.getTasksForDateOnce(fromDate).filter { !it.completed }
+            if (fromTasks.isEmpty()) return@runStorageSafe 0
+            val existingTargetTitles = dao.getTasksForDateOnce(toDate).map { it.title }.toSet()
+            val now = TimeSpec.nowEpochMs()
+            var moved = 0
+            fromTasks.forEach { t ->
+                if (t.title !in existingTargetTitles) {
+                    dao.upsertTask(
+                        t.copy(
+                            id = IdGenerator.newId("tsk"),
+                            scheduledDate = toDate,
+                            completed = false,
+                            completedAtMs = null,
+                            createdAtMs = now + moved
+                        )
+                    )
+                    moved++
+                }
+            }
+            syncDailyStatusForDate(fromDate)
+            syncDailyStatusForDate(toDate)
+            moved
+        }
+
+    override suspend fun updateDailyStatus(
+        localDate: String,
+        statusCode: String?,
+        note: String?
+    ): AppResult<Unit> = runStorageSafe("更新每日状态失败") {
+        val now = TimeSpec.nowEpochMs()
+        val existing = dao.getDailyStatusOnce(localDate)
+        val dayTasks = dao.getTasksForDateOnce(localDate)
+        val done = if (dayTasks.isNotEmpty()) dayTasks.count { it.completed } else (existing?.completedCount ?: 0)
+        val total = if (dayTasks.isNotEmpty()) dayTasks.size else (existing?.totalCount ?: 0)
+        val derivedStatus = statusCode ?: existing?.statusCode ?: computeStatusCode(done, total)
+        val monthKey = if (localDate.length >= 7) localDate.substring(0, 7) else TimeSpec.todayIso(now).substring(0, 7)
+        dao.upsertDailyStatus(
+            com.example.data.local.entity.DailyStatusEntity(
+                localDate = localDate,
+                monthKey = monthKey,
+                completedCount = done,
+                totalCount = total,
+                statusCode = derivedStatus,
+                waterMl = existing?.waterMl ?: 0,
+                dietKcal = existing?.dietKcal ?: 0,
+                sleepScore = existing?.sleepScore ?: 0,
+                note = note ?: existing?.note.orEmpty(),
+                updatedAtMs = now
+            )
+        )
+    }
+
+    private suspend fun syncDailyStatusForDate(localDate: String) {
+        if (localDate.length < 7) return
+        val now = TimeSpec.nowEpochMs()
+        val dayTasks = dao.getTasksForDateOnce(localDate)
+        val existing = dao.getDailyStatusOnce(localDate)
+        val done = dayTasks.count { it.completed }
+        val total = dayTasks.size
+        val statusCode = if (total == 0) {
+            existing?.statusCode ?: "REST"
+        } else {
+            computeStatusCode(done, total)
+        }
+        dao.upsertDailyStatus(
+            com.example.data.local.entity.DailyStatusEntity(
+                localDate = localDate,
+                monthKey = localDate.substring(0, 7),
+                completedCount = done,
+                totalCount = total,
+                statusCode = statusCode,
+                waterMl = existing?.waterMl ?: 0,
+                dietKcal = existing?.dietKcal ?: 0,
+                sleepScore = existing?.sleepScore ?: 0,
+                note = existing?.note.orEmpty(),
+                updatedAtMs = now
+            )
+        )
+    }
+
+    private fun computeStatusCode(done: Int, total: Int): String = when {
+        total <= 0 -> "REST"
+        done >= total -> "COMPLETED"
+        done > 0 -> "PARTIAL"
+        else -> "UNFINISHED"
     }
 
     override suspend fun toggleHabit(habitId: String): AppResult<Unit> = runStorageSafe("习惯打卡更新失败") {
@@ -845,10 +1024,13 @@ class LocalTaskRepository(
                 completedAtMs = if (nextCompleted) (existing.completedAtMs ?: TimeSpec.nowEpochMs()) else null
             )
         )
+        syncDailyStatusForDate(existing.scheduledDate)
     }
 
     override suspend fun deleteTask(taskId: String): AppResult<Unit> = runStorageSafe("删除任务失败") {
+        val existing = dao.getTaskOnce(taskId)
         dao.deleteTaskById(taskId)
+        existing?.scheduledDate?.let { syncDailyStatusForDate(it) }
     }
 
     override suspend fun addHabit(title: String, targetLabel: String): AppResult<String> = runStorageSafe("新增习惯失败") {

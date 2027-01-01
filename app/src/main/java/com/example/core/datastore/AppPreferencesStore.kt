@@ -155,6 +155,13 @@ class AppPreferencesStore(context: Context) {
         }
     }
 
+    suspend fun updateVectorStats(dimension: Int? = null, chunkCount: Int? = null) {
+        dataStore.edit { prefs ->
+            dimension?.takeIf { it > 0 }?.let { prefs[KEY_VECTOR_DIM] = it }
+            chunkCount?.takeIf { it >= 0 }?.let { prefs[KEY_VECTOR_CHUNKS] = it }
+        }
+    }
+
     companion object {
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val KEY_ONBOARDING_STEP = intPreferencesKey("onboarding_step")

@@ -532,3 +532,39 @@ data class ChannelIntegrationEntity(
     val lastSyncedAtMs: Long
 )
 
+@Entity(
+    tableName = "daily_statuses",
+    indices = [Index(value = ["monthKey"])]
+)
+data class DailyStatusEntity(
+    @PrimaryKey val localDate: String, // "yyyy-MM-dd"
+    val monthKey: String,              // "yyyy-MM"
+    val completedCount: Int,
+    val totalCount: Int,
+    val statusCode: String,            // COMPLETED | PARTIAL | UNFINISHED | REST
+    val waterMl: Int = 0,
+    val dietKcal: Int = 0,
+    val sleepScore: Int = 0,
+    val note: String = "",
+    val updatedAtMs: Long
+)
+
+@Entity(
+    tableName = "saved_recipes",
+    indices = [Index(value = ["savedAtMs"])]
+)
+data class SavedRecipeEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val authorName: String,
+    val authorLocation: String,
+    val description: String,
+    val coverUrl: String,
+    val sourceUrl: String,
+    val ingredientsJson: String,
+    val stepsJson: String,
+    val estimatedKcal: Int,
+    val savedAtMs: Long
+)
+
+

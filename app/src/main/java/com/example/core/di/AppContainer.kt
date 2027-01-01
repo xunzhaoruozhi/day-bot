@@ -29,6 +29,7 @@ import com.example.core.event.DomainEventBus
 import com.example.core.hardware.GpsWorkoutTracker
 import com.example.core.hardware.HealthNotificationHelper
 import com.example.core.hardware.StepAndMotionMonitor
+import com.example.core.network.XiachufangRecipeClient
 import com.example.core.security.AndroidKeystoreSecretStore
 import com.example.core.security.LocalSecretStore
 import com.example.data.repository.LocalAiSettingsRepository
@@ -71,6 +72,7 @@ class AppContainer(
     val secretStore: LocalSecretStore = AndroidKeystoreSecretStore(appContext)
     val deviceController: AndroidDeviceController = AndroidDeviceController(appContext)
     val channelBridgeClient: ChannelBridgeClient = ChannelBridgeClient(secretStore)
+    val xiachufangRecipeClient: XiachufangRecipeClient = XiachufangRecipeClient()
 
     val database: DayOsDatabase = if (inMemoryDb) {
         DayOsDatabase.buildInMemory(appContext)
@@ -137,9 +139,9 @@ class AppContainer(
 
     // Unified Harness AI Infrastructure (shared by AI Cabin, Global AI Dispatch, and Lookout)
     val permissionGuard: ToolPermissionGuard = LocalToolPermissionGuard(aiSettingsRepository)
-    val vectorStore: VectorStore = LocalKeywordVectorStore(aiSettingsRepository)
-    val contextAssembler: ContextAssembler = LocalContextAssembler(vectorStore, aiSettingsRepository)
     val modelAdapter: ModelAdapter = RealHttpModelAdapter(secretStore)
+    val vectorStore: VectorStore = LocalKeywordVectorStore(aiSettingsRepository, modelAdapter, preferencesStore)
+    val contextAssembler: ContextAssembler = LocalContextAssembler(vectorStore, aiSettingsRepository)
 
     val toolRegistry: ToolRegistry = DefaultToolRegistry(permissionGuard).apply {
         register(ReadBodySummaryTool(profileRepository, bodyRepository))
@@ -157,7 +159,8 @@ class AppContainer(
             extensionRepository = extensionRepository,
             aiSettingsRepository = aiSettingsRepository,
             channelBridgeClient = channelBridgeClient,
-            secretStore = secretStore
+            secretStore = secretStore,
+            xiachufangRecipeClient = xiachufangRecipeClient
         )
     }
 

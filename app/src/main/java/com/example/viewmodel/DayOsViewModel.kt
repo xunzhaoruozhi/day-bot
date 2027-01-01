@@ -19,21 +19,27 @@ import com.example.core.hardware.LiveWorkoutTelemetry
 import com.example.core.hardware.SleepMonitorCoordinator
 import com.example.core.hardware.SleepMonitorForegroundService
 import com.example.core.result.AppResult
+import com.example.core.result.DayOsError
 import com.example.data.AiAttachment
 import com.example.data.AiChatSession
 import com.example.data.AiMessage
 import com.example.data.AiPlanAssessment
 import com.example.data.BackgroundAgentJob
+import com.example.data.DailyTaskStatusRecord
 import com.example.data.DayOsUiState
 import com.example.data.ExtensionModulesState
 import com.example.data.HealthReminderSettings
 import com.example.data.KnowledgeNote
 import com.example.data.LiabilityItem
+import com.example.data.MealVisionRecognition
 import com.example.data.ModelProviderType
 import com.example.data.ModelRole
 import com.example.data.NotificationItem
 import com.example.data.PendingSensitiveAction
 import com.example.data.RealtimeVoiceUiState
+import com.example.data.RecipeCategoryGroup
+import com.example.data.RecipeDetail
+import com.example.data.RecipeSearchCard
 import com.example.data.SleepAudioEventRecord
 import com.example.data.StorageItem
 import com.example.data.TaskPriority
@@ -228,9 +234,13 @@ class DayOsViewModel(
         SleepMonitorCoordinator.state,
         container.bodyRepository.observeSleepAudioEvents(),
         container.extensionRepository.observeExtensions(),
-        stepMonitor.status
-    ) { liveSleep, audioEvents, extensions, liveActivity ->
-        SleepAndExtensionBundle(liveSleep, audioEvents, extensions, liveActivity)
+        stepMonitor.status,
+        combine(
+            container.taskRepository.observeDailyStatuses(),
+            container.bodyRepository.observeSavedRecipes()
+        ) { statuses, recipes -> statuses to recipes }
+    ) { liveSleep, audioEvents, extensions, liveActivity, (dailyStatuses, savedRecipes) ->
+        SleepAndExtensionBundle(liveSleep, audioEvents, extensions, liveActivity, dailyStatuses, savedRecipes)
     }
 
     val uiState: StateFlow<DayOsUiState> = combine(
@@ -275,6 +285,8 @@ class DayOsViewModel(
             sleepAudioEvents = extra.sleepAudioEvents,
             homeHiddenModules = core.homeHiddenModules,
             extensions = extra.extensions,
+            dailyStatuses = extra.dailyStatuses,
+            savedRecipes = extra.savedRecipes,
             toastMessage = ai.toast
         )
     }.stateIn(
@@ -442,7 +454,102 @@ class DayOsViewModel(
         stepMonitor.startMonitoring()
     }
 
-    // --- Tasks & Habits ---
+    fun deleteDietOrExerciseLog(logId: String, type: String) {
+        viewModelScope.launch {
+            container.bodyRepository.deleteDietOrExerciseLog(logId, type)
+                .onSuccess { showToast("已删除该条${type}记录") }
+                .onFailure { showToast(it.userMessage) }
+        }
+    }
+
+    /**
+     * Recognizes a photographed/selected meal using the user's connected Vision model
+     * and returns structured dish name + estimated kcal + nutrition note.
+     */
+    suspend fun recognizeMealPhotoWithVision(photoPath: String): AppResult<MealVisionRecognition> =
+        withContext(Dispatchers.IO) {
+            if (photoPath.isBlank()) {
+                return@withContext AppResult.Failure(DayOsError.Validation("请先拍照或选择餐食照片"))
+            }
+            val file = File(photoPath)
+            if (!file.exists()) {
+                return@withContext AppResult.Failure(DayOsError.NotFound("未找到本地餐食图片文件"))
+            }
+            val settings = container.aiSettingsRepository.getAiSettingsOnce()
+            val visionModel = settings.models.firstOrNull { it.role == ModelRole.VISION && it.connected }
+                ?: return@withContext AppResult.Failure(
+                    DayOsError.Validation("请先在「AI 引擎中心」配置并连通视觉模型（如 agens/agnes-2.5-flash），即可自动识图估热量")
+                )
+
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+                ?: return@withContext AppResult.Failure(DayOsError.Unexpected("读取图片失败"))
+            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            val sysPrompt = "你是专业的营养师与视觉识图助手。请严格只返回一行 JSON，不要包含 Markdown 代码块或多余文字，格式：{\"dishName\":\"菜名\",\"kcal\":450,\"note\":\"简短营养成分与份量估算\"}"
+            val userPrompt = "请识别这张照片里的食物或菜品，估算整份大约热量（单位 kcal，整数），并给出一句不超过 30 字的营养点评。"
+            when (
+                val res = container.modelAdapter.streamGenerateText(
+                    config = visionModel,
+                    systemPrompt = sysPrompt,
+                    history = emptyList(),
+                    userPrompt = userPrompt,
+                    imageBase64Jpeg = b64,
+                    onTokenDelta = {}
+                )
+            ) {
+                is AppResult.Success -> {
+                    val parsed = parseMealVisionJson(res.data)
+                    AppResult.Success(parsed)
+                }
+                is AppResult.Failure -> res
+            }
+        }
+
+    private fun parseMealVisionJson(raw: String): MealVisionRecognition {
+        val cleaned = raw.trim()
+            .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val jsonSlice = run {
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        }
+        return runCatching {
+            val obj = org.json.JSONObject(jsonSlice)
+            val name = obj.optString("dishName", "").ifBlank { obj.optString("name", "AI 识别餐食") }.trim()
+            val kcal = obj.optInt("kcal", 420).coerceIn(30, 3000)
+            val note = obj.optString("note", "AI 视觉估算热量").trim()
+            MealVisionRecognition(name, kcal, note)
+        }.getOrElse {
+            val num = Regex("""(\d{2,4})\s*(?:kcal|大卡|千卡)?""", RegexOption.IGNORE_CASE)
+                .find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(30, 3000) ?: 420
+            MealVisionRecognition(
+                dishName = raw.lineSequence().firstOrNull { it.isNotBlank() }?.take(18)?.trim() ?: "AI 识别餐食",
+                estimatedKcal = num,
+                nutritionNote = raw.take(60).trim()
+            )
+        }
+    }
+
+    // --- Xiachufang (下厨房) Recipe Search, Category Tree, Detail & Favorites ---
+    suspend fun fetchRecipeCategories(forceRefresh: Boolean = false): AppResult<List<RecipeCategoryGroup>> =
+        container.xiachufangRecipeClient.fetchCategories(forceRefresh)
+
+    suspend fun searchXiachufangRecipes(keyword: String): AppResult<List<RecipeSearchCard>> =
+        container.xiachufangRecipeClient.searchRecipes(keyword)
+
+    suspend fun fetchXiachufangRecipeDetail(recipeId: String): AppResult<RecipeDetail> =
+        container.xiachufangRecipeClient.fetchRecipeDetail(recipeId)
+
+    fun toggleSaveRecipe(recipe: RecipeDetail) {
+        viewModelScope.launch {
+            container.bodyRepository.toggleSaveRecipe(recipe)
+                .onSuccess { saved ->
+                    showToast(if (saved) "已收藏菜谱「${recipe.name}」到本地" else "已取消收藏「${recipe.name}」")
+                }
+                .onFailure { showToast(it.userMessage) }
+        }
+    }
+
+    // --- Tasks, Habits & Monthly Calendar Status ---
     fun toggleTask(taskId: String) {
         viewModelScope.launch {
             container.toggleTaskWithPlanSyncUseCase(taskId).onFailure { showToast(it.userMessage) }
@@ -453,6 +560,43 @@ class DayOsViewModel(
         viewModelScope.launch {
             container.createTaskUseCase(title, category, timeLabel, priority, repeatRule)
                 .onSuccess { showToast("已新增任务：${title.trim()}") }
+                .onFailure { showToast(it.userMessage) }
+        }
+    }
+
+    fun addTaskForDate(
+        scheduledDate: String,
+        title: String,
+        category: String,
+        timeLabel: String,
+        priority: TaskPriority,
+        repeatRule: String
+    ) {
+        viewModelScope.launch {
+            container.taskRepository.addTaskForDate(scheduledDate, title, category, timeLabel, priority, repeatRule)
+                .onSuccess { showToast("已为 $scheduledDate 新增任务：${title.trim()}") }
+                .onFailure { showToast(it.userMessage) }
+        }
+    }
+
+    fun carryOverUnfinishedTasks(fromDate: String, toDate: String) {
+        viewModelScope.launch {
+            container.taskRepository.carryOverUnfinishedTasks(fromDate, toDate)
+                .onSuccess { count ->
+                    if (count > 0) {
+                        showToast("已将 $count 项未完成任务顺延至 $toDate")
+                    } else {
+                        showToast("该日没有需要顺延的未完成任务")
+                    }
+                }
+                .onFailure { showToast(it.userMessage) }
+        }
+    }
+
+    fun updateDailyStatus(localDate: String, statusCode: String? = null, note: String? = null) {
+        viewModelScope.launch {
+            container.taskRepository.updateDailyStatus(localDate, statusCode, note)
+                .onSuccess { showToast("已更新 $localDate 的每日状态记录") }
                 .onFailure { showToast(it.userMessage) }
         }
     }
@@ -775,7 +919,14 @@ class DayOsViewModel(
     fun testModelConnection(role: ModelRole) {
         viewModelScope.launch {
             container.aiAgentEngine.testModelEndpoint(role)
-                .onSuccess { showToast("${role.title} 连接校验通过 (${it.latencyMs}ms)") }
+                .onSuccess { check ->
+                    if (role == ModelRole.EMBEDDING && check.vectorDimension > 0) {
+                        container.preferencesStore.updateVectorStats(dimension = check.vectorDimension)
+                        showToast("${role.title} 连接校验通过 (${check.vectorDimension}维 · ${check.latencyMs}ms)")
+                    } else {
+                        showToast("${role.title} 连接校验通过 (${check.latencyMs}ms)")
+                    }
+                }
                 .onFailure { showToast(it.userMessage) }
         }
     }
@@ -1070,7 +1221,9 @@ private data class SleepAndExtensionBundle(
     val liveSleepMonitor: LiveSleepMonitorState,
     val sleepAudioEvents: List<SleepAudioEventRecord>,
     val extensions: ExtensionModulesState,
-    val liveActivity: LiveActivityStatus
+    val liveActivity: LiveActivityStatus,
+    val dailyStatuses: List<DailyTaskStatusRecord>,
+    val savedRecipes: List<RecipeDetail>
 )
 
 private data class VoiceAndJobBundle(

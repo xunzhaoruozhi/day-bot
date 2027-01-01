@@ -22,21 +22,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -50,19 +58,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import com.example.core.result.AppResult
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.roundToInt
 import com.example.data.BodyMeasurement
 import com.example.data.DayOsUiState
 import com.example.ui.components.BodySilhouetteCanvas
@@ -88,6 +103,7 @@ import com.example.ui.theme.MintSoft
 import com.example.ui.theme.SkyAccent
 import com.example.ui.theme.SkyDeep
 import com.example.ui.theme.SkySoft
+import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusSuccessBg
 import com.example.ui.theme.StatusWarn
@@ -115,6 +131,9 @@ fun BodyScreen(
     var showAddLogDialog by remember { mutableStateOf(false) }
     var draftLogPhotoPath by remember { mutableStateOf("") }
     var showCalorieLookupDialog by remember { mutableStateOf(false) }
+    var showRecipeExplorer by remember { mutableStateOf(false) }
+    var recipeInitialKeyword by remember { mutableStateOf("") }
+    var zoomedMealPhoto by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showManualSleepDialog by remember { mutableStateOf(false) }
     var showCompareDialog by remember { mutableStateOf(false) }
     var showWeightDialog by remember { mutableStateOf(false) }
@@ -473,16 +492,159 @@ fun BodyScreen(
                         }
                     }
 
+                    // Xiachufang (下厨房) Real Recipe Integration Card
+                    item {
+                        DayOsCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(StatusWarnBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.RestaurantMenu,
+                                            contentDescription = "下厨房菜谱",
+                                            tint = StatusWarn,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text("下厨房菜谱联动", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                        Text(
+                                            "官方 9 大分类 · 实时搜菜谱 · 食材步骤 · 一键记入饮食",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                }
+                                if (state.savedRecipes.isNotEmpty()) {
+                                    DayOsStatusBadge(
+                                        text = "已藏 ${state.savedRecipes.size}",
+                                        textColor = MintDeep,
+                                        backgroundColor = MintSoft
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val quickTags = listOf("减脂鸡胸肉", "快手早餐", "低脂汤", "高蛋白晚餐", "水煮牛肉", "番茄炒蛋")
+                                items(quickTags) { kw ->
+                                    Surface(
+                                        onClick = {
+                                            recipeInitialKeyword = kw
+                                            showRecipeExplorer = true
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xFFF6F9FC),
+                                        border = BorderStroke(1.dp, CardBorder)
+                                    ) {
+                                        Text(
+                                            text = kw,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            DayOsPrimaryButton(
+                                text = "打开下厨房搜菜谱与分类库",
+                                icon = Icons.Default.RestaurantMenu,
+                                onClick = {
+                                    recipeInitialKeyword = ""
+                                    showRecipeExplorer = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("body_open_xiachufang_button")
+                            )
+                        }
+                    }
+
+                    // Daily Meal Photo Wall (visible when user has uploaded/photographed meals)
+                    val mealPhotos = state.body.logs.filter { it.photoPath.isNotBlank() && File(it.photoPath).exists() }
+                    if (mealPhotos.isNotEmpty()) {
+                        item {
+                            DayOsCard {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("每日饮食照片墙", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    DayOsStatusBadge("${mealPhotos.size} 张实拍", MintDeep, MintSoft)
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(mealPhotos, key = { "photo_${it.id}" }) { meal ->
+                                        Surface(
+                                            onClick = { zoomedMealPhoto = meal.photoPath to "${meal.title} · ${meal.kcal} kcal" },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color(0xFFF8FBFD),
+                                            border = BorderStroke(1.dp, CardBorder),
+                                            modifier = Modifier
+                                                .width(136.dp)
+                                                .testTag("meal_photo_card_${meal.id}")
+                                        ) {
+                                            Column {
+                                                AsyncImage(
+                                                    model = File(meal.photoPath),
+                                                    contentDescription = meal.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(92.dp)
+                                                )
+                                                Column(modifier = Modifier.padding(8.dp)) {
+                                                    Text(
+                                                        text = meal.title,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = TextPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${meal.time} · ${meal.kcal} kcal",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                                        color = TextSecondary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     items(state.body.logs, key = { it.id }) { log ->
                         val isDiet = log.type == "饮食"
+                        val hasPhoto = log.photoPath.isNotBlank() && File(log.photoPath).exists()
                         DayOsCard(contentPadding = PaddingValues(14.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (log.photoPath.isNotBlank() && java.io.File(log.photoPath).exists()) {
-                                    MealPhotoThumbnail(photoPath = log.photoPath)
+                                if (hasPhoto) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { zoomedMealPhoto = log.photoPath to "${log.title} · ${log.kcal} kcal" }
+                                    ) {
+                                        MealPhotoThumbnail(photoPath = log.photoPath)
+                                    }
                                 } else {
                                     Box(
                                         modifier = Modifier
@@ -500,13 +662,32 @@ fun BodyScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(log.title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                                    Text("${log.time} · ${log.note}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                    Text(
+                                        "${log.time}${if (log.note.isNotBlank()) " · ${log.note}" else ""}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Text(
-                                    text = "${if (isDiet) "+" else "-"}${log.kcal} kcal",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
-                                    color = if (isDiet) TextPrimary else MintDeep
-                                )
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "${if (isDiet) "+" else "-"}${log.kcal} kcal",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
+                                        color = if (isDiet) TextPrimary else MintDeep
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteDietOrExerciseLog(log.id, log.type) },
+                                    modifier = Modifier.testTag("delete_body_log_${log.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "删除${log.title}",
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -658,12 +839,15 @@ fun BodyScreen(
         )
     }
 
-    // Add Diet / Exercise Log Dialog (with optional local photo attachment)
+    // Add Diet / Exercise Log Dialog (with optional local photo attachment + AI Vision estimation)
     if (showAddLogDialog) {
         var typeIdx by remember { mutableIntStateOf(0) }
         var title by remember { mutableStateOf("") }
         var kcal by remember { mutableStateOf("350") }
         var note by remember { mutableStateOf("") }
+        var isRecognizingMeal by remember { mutableStateOf(false) }
+        var visionError by remember { mutableStateOf<String?>(null) }
+
         AlertDialog(
             onDismissRequest = {
                 showAddLogDialog = false
@@ -679,12 +863,89 @@ fun BodyScreen(
                         onSelect = { typeIdx = it }
                     )
                     if (draftLogPhotoPath.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MintSoft.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MintPrimary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            MealPhotoThumbnail(photoPath = draftLogPhotoPath)
-                            Text("已附带本地实拍照片", style = MaterialTheme.typography.labelMedium, color = MintDeep)
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    MealPhotoThumbnail(photoPath = draftLogPhotoPath)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("已附带本地实拍照片", style = MaterialTheme.typography.labelLarge, color = MintDeep)
+                                        Text("可使用已配置的视觉模型一键识图估热量", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                    }
+                                }
+                                DayOsSecondaryButton(
+                                    text = if (isRecognizingMeal) "AI 正在识图估算中..." else "AI 识图估热量",
+                                    icon = Icons.Default.AutoAwesome,
+                                    onClick = {
+                                        if (!isRecognizingMeal) {
+                                            scope.launch {
+                                                isRecognizingMeal = true
+                                                visionError = null
+                                                when (val res = viewModel.recognizeMealPhotoWithVision(draftLogPhotoPath)) {
+                                                    is AppResult.Success -> {
+                                                        typeIdx = 0
+                                                        title = res.data.dishName
+                                                        kcal = res.data.estimatedKcal.toString()
+                                                        note = res.data.nutritionNote
+                                                    }
+                                                    is AppResult.Failure -> {
+                                                        visionError = res.error.userMessage
+                                                    }
+                                                }
+                                                isRecognizingMeal = false
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("body_ai_vision_meal_button")
+                                )
+                                if (isRecognizingMeal) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MintPrimary
+                                        )
+                                        Text("正在调用视觉模型分析菜品与热量...", style = MaterialTheme.typography.labelSmall, color = MintDeep)
+                                    }
+                                }
+                                visionError?.let { err ->
+                                    Text(err, style = MaterialTheme.typography.labelSmall, color = StatusDanger)
+                                }
+                            }
+                        }
+                    } else if (typeIdx == 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DayOsSecondaryButton(
+                                text = "拍照上传",
+                                icon = Icons.Default.CameraAlt,
+                                onClick = { cameraPreviewLauncher.launch(null) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            DayOsSecondaryButton(
+                                text = "相册选图",
+                                icon = Icons.Default.PhotoLibrary,
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                     OutlinedTextField(
@@ -736,6 +997,76 @@ fun BodyScreen(
                 }
             }
         )
+    }
+
+    if (showRecipeExplorer) {
+        XiachufangRecipeExplorerDialog(
+            savedRecipes = state.savedRecipes,
+            viewModel = viewModel,
+            initialKeyword = recipeInitialKeyword,
+            onLogRecipeToDiet = { recipe ->
+                viewModel.addDietOrExerciseLog(
+                    title = recipe.name,
+                    type = "饮食",
+                    kcal = recipe.estimatedKcal,
+                    note = "下厨房菜谱 · ${recipe.authorName.ifBlank { "家庭厨房" }} · ${recipe.ingredients.size} 味食材"
+                )
+                showRecipeExplorer = false
+            },
+            onDismiss = { showRecipeExplorer = false }
+        )
+    }
+
+    zoomedMealPhoto?.let { (photoPath, caption) ->
+        Dialog(
+            onDismissRequest = { zoomedMealPhoto = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.92f))
+                    .clickable { zoomedMealPhoto = null },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AsyncImage(
+                        model = File(photoPath),
+                        contentDescription = caption,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White
+                    )
+                }
+                IconButton(
+                    onClick = { zoomedMealPhoto = null },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 36.dp, end = 16.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.2f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "关闭大图预览",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
     }
 
     if (showCalorieLookupDialog) {

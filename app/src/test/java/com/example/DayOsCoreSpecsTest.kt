@@ -162,4 +162,43 @@ class DayOsCoreSpecsTest {
         assertEquals(3, parsed.paidPeriods)
         assertEquals(9.6, parsed.annualRatePercent, 0.05)
     }
+
+    @Test
+    fun `RealHttpModelAdapter normalizes OpenAI-compatible URLs and detects image MIME types`() {
+        assertEquals(
+            "https://api.moark.com/v1/embeddings",
+            com.example.ai.stub.RealHttpModelAdapter.normalizeOpenAiEndpoint(
+                "https://api.moark.com/v1/chat/completions",
+                "/embeddings"
+            )
+        )
+        assertEquals(
+            "http://3.148.175.27:3000/v1/chat/completions",
+            com.example.ai.stub.RealHttpModelAdapter.normalizeOpenAiEndpoint(
+                "http://3.148.175.27:3000/v1/",
+                "/chat/completions"
+            )
+        )
+        assertEquals(
+            "https://api.moark.com/v1/embeddings",
+            com.example.ai.stub.RealHttpModelAdapter.normalizeOpenAiEndpoint(
+                "https://api.moark.com/v1/embeddings",
+                "/embeddings"
+            )
+        )
+        assertEquals("image/png", com.example.ai.stub.RealHttpModelAdapter.detectBase64ImageMime("iVBORw0KGgoAAAANSUhEUg"))
+        assertEquals("image/webp", com.example.ai.stub.RealHttpModelAdapter.detectBase64ImageMime("UklGRh4AAABXRUJQ"))
+        assertEquals("image/jpeg", com.example.ai.stub.RealHttpModelAdapter.detectBase64ImageMime("/9j/4AAQSkZJRgABAQ"))
+    }
+
+    @Test
+    fun `LocalKeywordVectorStore cosineSimilarity ranks parallel vectors higher than orthogonal ones`() {
+        val q = floatArrayOf(1f, 0f, 0f)
+        val same = floatArrayOf(0.95f, 0.05f, 0f)
+        val ortho = floatArrayOf(0f, 1f, 0f)
+        val simSame = com.example.ai.stub.LocalKeywordVectorStore.cosineSimilarity(q, same)
+        val simOrtho = com.example.ai.stub.LocalKeywordVectorStore.cosineSimilarity(q, ortho)
+        assertTrue(simSame > 0.99f)
+        assertEquals(0f, simOrtho, 0.0001f)
+    }
 }

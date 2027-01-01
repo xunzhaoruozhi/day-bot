@@ -26,6 +26,7 @@ import com.example.data.local.entity.AssetTransactionEntity
 import com.example.data.local.entity.BodyMeasurementEntity
 import com.example.data.local.entity.BodyMetricEntity
 import com.example.data.local.entity.ChannelIntegrationEntity
+import com.example.data.local.entity.DailyStatusEntity
 import com.example.data.local.entity.DiaryEntryEntity
 import com.example.data.local.entity.DietLogEntity
 import com.example.data.local.entity.ExerciseLogEntity
@@ -40,6 +41,7 @@ import com.example.data.local.entity.PlanEntity
 import com.example.data.local.entity.PlanMaintenanceRecordEntity
 import com.example.data.local.entity.PlanMilestoneEntity
 import com.example.data.local.entity.ProjectItemEntity
+import com.example.data.local.entity.SavedRecipeEntity
 import com.example.data.local.entity.SleepAudioEventEntity
 import com.example.data.local.entity.SleepRecordEntity
 import com.example.data.local.entity.StorageItemEntity
@@ -83,7 +85,9 @@ import com.example.data.local.entity.WorkoutSessionEntity
         KnowledgeNoteEntity::class,
         ProjectItemEntity::class,
         StorageItemEntity::class,
-        ChannelIntegrationEntity::class
+        ChannelIntegrationEntity::class,
+        DailyStatusEntity::class,
+        SavedRecipeEntity::class
     ],
     version = DayOsDatabase.SCHEMA_VERSION,
     exportSchema = false
@@ -99,7 +103,7 @@ abstract class DayOsDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "dayos_local.db"
-        const val SCHEMA_VERSION = 4
+        const val SCHEMA_VERSION = 5
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -288,11 +292,54 @@ abstract class DayOsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_statuses` (
+                        `localDate` TEXT NOT NULL,
+                        `monthKey` TEXT NOT NULL,
+                        `completedCount` INTEGER NOT NULL,
+                        `totalCount` INTEGER NOT NULL,
+                        `statusCode` TEXT NOT NULL,
+                        `waterMl` INTEGER NOT NULL DEFAULT 0,
+                        `dietKcal` INTEGER NOT NULL DEFAULT 0,
+                        `sleepScore` INTEGER NOT NULL DEFAULT 0,
+                        `note` TEXT NOT NULL DEFAULT '',
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`localDate`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_daily_statuses_monthKey` ON `daily_statuses` (`monthKey`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `saved_recipes` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `authorName` TEXT NOT NULL,
+                        `authorLocation` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `coverUrl` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `ingredientsJson` TEXT NOT NULL,
+                        `stepsJson` TEXT NOT NULL,
+                        `estimatedKcal` INTEGER NOT NULL,
+                        `savedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_saved_recipes_savedAtMs` ON `saved_recipes` (`savedAtMs`)")
+            }
+        }
+
         /**
          * Explicit forward migration registry.
          * Never enable destructive fallback in production builds to guarantee zero local data loss.
          */
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
         fun build(context: Context): DayOsDatabase {
             return Room.databaseBuilder(

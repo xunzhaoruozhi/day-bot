@@ -46,7 +46,8 @@ interface ToolRegistry {
 data class ModelConnectionCheck(
     val connected: Boolean,
     val latencyMs: Int,
-    val message: String
+    val message: String,
+    val vectorDimension: Int = 0
 )
 
 data class ChatTurn(
@@ -77,6 +78,13 @@ interface ModelAdapter {
     ): AppResult<String> = generateText(config, systemPrompt, userPrompt).also { res ->
         if (res is AppResult.Success) onTokenDelta(res.data)
     }
+
+    suspend fun embedTexts(
+        config: ModelEndpointConfig,
+        texts: List<String>
+    ): AppResult<List<FloatArray>> = AppResult.Failure(
+        com.example.core.result.DayOsError.Validation("当前适配器未实现向量化接口")
+    )
 }
 
 /**

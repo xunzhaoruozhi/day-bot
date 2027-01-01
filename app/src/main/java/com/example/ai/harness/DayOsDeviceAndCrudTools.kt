@@ -10,6 +10,7 @@ import com.example.core.common.IdGenerator
 import com.example.core.common.TimeSpec
 import com.example.core.device.AndroidDeviceController
 import com.example.core.device.ScreenCaptureCoordinator
+import com.example.core.network.XiachufangRecipeClient
 import com.example.core.result.AppResult
 import com.example.core.result.DayOsError
 import com.example.core.security.LocalSecretStore
@@ -41,7 +42,8 @@ object DayOsHarnessToolRegistrar {
         extensionRepository: ExtensionRepository,
         aiSettingsRepository: AiSettingsRepository,
         channelBridgeClient: ChannelBridgeClient,
-        secretStore: LocalSecretStore
+        secretStore: LocalSecretStore,
+        xiachufangRecipeClient: XiachufangRecipeClient? = null
     ) {
         // ==================== 1. Android Native Device Control Tools ====================
         registry.register(object : AgentTool {
@@ -379,6 +381,48 @@ object DayOsHarnessToolRegistrar {
                 return when (val r = bodyRepository.recordWeight(kg)) {
                     is AppResult.Success -> AppResult.Success(ToolExecutionOutput("已记录最新体重 ${String.format(Locale.US, "%.1f", kg)} kg"))
                     is AppResult.Failure -> r
+                }
+            }
+        })
+
+        registry.register(object : AgentTool {
+            override val toolId = "diet.search_recipes"
+            override val moduleId = "body"
+            override val moduleDisplayName = "下厨房菜谱检索"
+            override val accessMode = ToolAccessMode.READ
+            override val description = "实时调用下厨房公开接口搜索菜谱、评分、做过人数与食材做法"
+            override suspend fun execute(params: Map<String, String>): AppResult<ToolExecutionOutput> {
+                val client = xiachufangRecipeClient
+                    ?: return AppResult.Failure(DayOsError.Unexpected("下厨房菜谱客户端尚未初始化"))
+                val keyword = params["keyword"].orEmpty().trim().ifBlank { "减脂鸡胸肉" }
+                return when (val res = client.searchRecipes(keyword, size = 6)) {
+                    is AppResult.Success -> {
+                        val cards = res.data
+                        if (cards.isEmpty()) {
+                            AppResult.Success(ToolExecutionOutput("下厨房未检索到与「$keyword」相关的菜谱"))
+                        } else {
+                            val topDetail = client.fetchRecipeDetail(cards.first().id)
+                            val listSummary = cards.take(5).mapIndexed { idx, c ->
+                                val ingLabel = if (c.ingredientCount > 0) "${c.ingredientCount}味食材" else "家常做法"
+                                "${idx + 1}. ${c.name}（$ingLabel · 作者 ${c.author.ifBlank { "下厨房厨友" }}）"
+                            }.joinToString("\n")
+                            val detailBlock = if (topDetail is AppResult.Success) {
+                                val d = topDetail.data
+                                val ings = d.ingredients.take(8).joinToString("、") {
+                                    if (it.amount.isNotBlank()) "${it.name}${it.amount}" else it.name
+                                }
+                                val stepsPreview = d.steps.take(3).joinToString("\n") { "  ${it.index}. ${it.text}" }
+                                "\n\n首推菜谱「${d.name}」估算约 ${d.estimatedKcal} kcal/份\n核心食材：$ings\n关键步骤：\n$stepsPreview"
+                            } else ""
+                            AppResult.Success(
+                                ToolExecutionOutput(
+                                    summary = "下厨房检索「$keyword」命中 ${cards.size} 道菜谱",
+                                    payload = mapOf("recipes" to (listSummary + detailBlock))
+                                )
+                            )
+                        }
+                    }
+                    is AppResult.Failure -> res
                 }
             }
         })

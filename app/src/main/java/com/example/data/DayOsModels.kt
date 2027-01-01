@@ -210,7 +210,73 @@ data class TaskItem(
     val priority: TaskPriority,
     val repeatRule: String,
     val reminderEnabled: Boolean,
-    val completed: Boolean
+    val completed: Boolean,
+    val scheduledDate: String = ""
+)
+
+data class DailyTaskStatusRecord(
+    val localDate: String,      // "yyyy-MM-dd"
+    val monthKey: String,       // "yyyy-MM"
+    val completedCount: Int,
+    val totalCount: Int,
+    val statusCode: String,     // COMPLETED | PARTIAL | UNFINISHED | REST
+    val waterMl: Int = 0,
+    val dietKcal: Int = 0,
+    val sleepScore: Int = 0,
+    val note: String = ""
+)
+
+data class RecipeCategory(
+    val id: String,
+    val name: String
+)
+
+data class RecipeCategoryGroup(
+    val id: String,
+    val name: String,
+    val categories: List<RecipeCategory>
+)
+
+data class RecipeSearchCard(
+    val id: String,
+    val name: String,
+    val description: String,
+    val author: String,
+    val coverUrl: String,
+    val ingredientCount: Int
+)
+
+data class RecipeIngredient(
+    val name: String,
+    val amount: String,
+    val category: String = ""
+)
+
+data class RecipeStep(
+    val index: Int,
+    val text: String,
+    val imageUrl: String = "",
+    val photo800Url: String = ""
+)
+
+data class RecipeDetail(
+    val id: String,
+    val name: String,
+    val description: String,
+    val url: String,
+    val authorName: String,
+    val authorLocation: String,
+    val coverUrl: String,
+    val ingredients: List<RecipeIngredient>,
+    val steps: List<RecipeStep>,
+    val estimatedKcal: Int = 420,
+    val isSaved: Boolean = false
+)
+
+data class MealVisionRecognition(
+    val dishName: String,
+    val estimatedKcal: Int,
+    val nutritionNote: String
 )
 
 data class HabitItem(
@@ -583,5 +649,7 @@ data class DayOsUiState(
     val sleepAudioEvents: List<SleepAudioEventRecord> = emptyList(),
     val homeHiddenModules: Set<String> = emptySet(),
     val extensions: ExtensionModulesState = ExtensionModulesState(),
+    val dailyStatuses: List<DailyTaskStatusRecord> = emptyList(),
+    val savedRecipes: List<RecipeDetail> = emptyList(),
     val toastMessage: String? = null
 )

@@ -18,8 +18,10 @@ import com.example.data.TaskItem
 import com.example.core.hardware.LiveWorkoutTelemetry
 import com.example.core.hardware.SleepSessionSummary
 import com.example.data.ChannelIntegrationConfig
+import com.example.data.DailyTaskStatusRecord
 import com.example.data.ExtensionModulesState
 import com.example.data.LiabilityItem
+import com.example.data.RecipeDetail
 import com.example.data.SleepAudioEventRecord
 import com.example.data.StorageItem
 import com.example.data.TaskPriority
@@ -67,6 +69,9 @@ interface BodyRepository {
     fun observeSleepAudioEvents(): Flow<List<SleepAudioEventRecord>>
     suspend fun saveSleepMonitorSession(summary: SleepSessionSummary): AppResult<Unit>
     suspend fun logManualSleep(bedTime: String, wakeTime: String, note: String): AppResult<Unit>
+    fun observeSavedRecipes(): Flow<List<RecipeDetail>>
+    suspend fun toggleSaveRecipe(recipe: RecipeDetail): AppResult<Boolean>
+    suspend fun deleteSavedRecipe(recipeId: String): AppResult<Unit>
 }
 
 interface PlanRepository {
@@ -80,6 +85,7 @@ interface PlanRepository {
 interface TaskRepository {
     fun observeTasks(): Flow<List<TaskItem>>
     fun observeHabits(): Flow<List<HabitItem>>
+    fun observeDailyStatuses(): Flow<List<DailyTaskStatusRecord>>
     suspend fun getTasksOnce(): List<TaskItem>
     suspend fun toggleTask(taskId: String): AppResult<Int>
     suspend fun addTask(
@@ -89,6 +95,22 @@ interface TaskRepository {
         priority: TaskPriority,
         repeatRule: String
     ): AppResult<String>
+
+    suspend fun addTaskForDate(
+        scheduledDate: String,
+        title: String,
+        category: String,
+        timeLabel: String,
+        priority: TaskPriority,
+        repeatRule: String
+    ): AppResult<String>
+
+    suspend fun carryOverUnfinishedTasks(fromDate: String, toDate: String): AppResult<Int>
+    suspend fun updateDailyStatus(
+        localDate: String,
+        statusCode: String? = null,
+        note: String? = null
+    ): AppResult<Unit>
 
     suspend fun updateTask(taskId: String, title: String? = null, timeLabel: String? = null, completed: Boolean? = null): AppResult<Unit>
     suspend fun deleteTask(taskId: String): AppResult<Unit>

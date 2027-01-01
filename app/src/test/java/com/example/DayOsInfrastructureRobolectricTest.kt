@@ -392,4 +392,395 @@ class DayOsInfrastructureRobolectricTest {
         assertTrue(streamedChunks.isNotEmpty())
         assertTrue((turn as AppResult.Success).data.replyMessage.toolSteps.isNotEmpty())
     }
+
+    @Test
+    fun `RealHttpModelAdapter SSE parser ignores null reasoning chunks and parses server errors cleanly`() {
+        val reasoningChunk = """{"choices":[{"index":0,"delta":{"content":null,"reasoning_content":"思考中"}}]}"""
+        assertEquals(null, com.example.ai.stub.RealHttpModelAdapter.parseSseDelta(reasoningChunk))
+
+        val textChunk = """{"choices":[{"index":0,"delta":{"content":"你好，Day OS"}}]}"""
+        assertEquals("你好，Day OS", com.example.ai.stub.RealHttpModelAdapter.parseSseDelta(textChunk))
+
+        val err404 = """{"error":{"message":"magpie knows no model \"GPT6luna\"; did you mean codex/gpt-6-luna?"}}"""
+        assertTrue(com.example.ai.stub.RealHttpModelAdapter.extractServerErrorMessage(err404).contains("codex/gpt-6-luna"))
+
+        val embJson = """{"data":[{"index":1,"embedding":[0.0,1.0,0.0]},{"index":0,"embedding":[1.0,0.0,0.0]}]}"""
+        val vecs = com.example.ai.stub.RealHttpModelAdapter.parseEmbeddingVectors(embJson)
+        assertEquals(2, vecs?.size)
+        assertEquals(1.0f, vecs!![0][0], 0.0001f)
+        assertEquals(1.0f, vecs[1][1], 0.0001f)
+    }
+
+    @Test
+    fun `RealHttpModelAdapter and LocalKeywordVectorStore verify embedding endpoint normalization and semantic ranking over real HTTP`() = runTest {
+        container.initialSeed.ensureSeeded()
+
+        // Spin up a tiny loopback HTTP server simulating an OpenAI-compatible Embedding API (e.g., MoArk bge-m3)
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val receivedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val serverThread = Thread {
+            repeat(3) {
+                runCatching {
+                    server.accept().use { sock ->
+                        val rawIn = sock.getInputStream()
+                        val headerBuf = java.io.ByteArrayOutputStream()
+                        var prev3 = 0; var prev2 = 0; var prev1 = 0
+                        while (true) {
+                            val b = rawIn.read()
+                            if (b == -1) break
+                            headerBuf.write(b)
+                            if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) break
+                            prev3 = prev2; prev2 = prev1; prev1 = b
+                        }
+                        val headerText = headerBuf.toString("UTF-8")
+                        val headerLines = headerText.split("\r\n")
+                        val path = headerLines.firstOrNull().orEmpty().split(" ").getOrNull(1).orEmpty()
+                        receivedPaths += path
+                        val contentLen = headerLines.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                            ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
+                        val bodyBytes = ByteArray(contentLen)
+                        var readTotal = 0
+                        while (readTotal < contentLen) {
+                            val n = rawIn.read(bodyBytes, readTotal, contentLen - readTotal)
+                            if (n <= 0) break
+                            readTotal += n
+                        }
+                        val bodyStr = String(bodyBytes, 0, readTotal, Charsets.UTF_8)
+                        val reqObj = org.json.JSONObject(bodyStr)
+                        val inputs = when (val inp = reqObj.get("input")) {
+                            is org.json.JSONArray -> List(inp.length()) { idx -> inp.getString(idx) }
+                            else -> listOf(inp.toString())
+                        }
+                        val dataArr = org.json.JSONArray()
+                        inputs.forEachIndexed { idx, txt ->
+                            // Produce deterministic 4-dim semantic vectors separating fitness vs finance
+                            val vec = when {
+                                txt.contains("财务") || txt.contains("预算") || txt.contains("省钱") -> listOf(0.0, 1.0, 0.0, 0.0)
+                                txt.contains("睡眠") || txt.contains("作息") || txt.contains("熬夜") -> listOf(0.0, 0.0, 1.0, 0.0)
+                                else -> listOf(1.0, 0.0, 0.0, 0.0)
+                            }
+                            dataArr.put(
+                                org.json.JSONObject()
+                                    .put("index", idx)
+                                    .put("embedding", org.json.JSONArray(vec))
+                            )
+                        }
+                        val respJson = org.json.JSONObject().put("data", dataArr).toString()
+                        val respBytes = respJson.toByteArray(Charsets.UTF_8)
+                        val out = sock.getOutputStream()
+                        out.write(
+                            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n")
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                        out.write(respBytes)
+                        out.flush()
+                    }
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            // Intentionally paste a /v1/chat/completions URL (exact mistake user made for MoArk) -> must auto-normalize to /v1/embeddings
+            container.aiSettingsRepository.updateModelConfig(
+                role = ModelRole.EMBEDDING,
+                providerType = ModelProviderType.THIRD_PARTY,
+                baseUrl = "http://127.0.0.1:$port/v1/chat/completions",
+                apiKey = "test-loopback-key",
+                modelName = "bge-m3"
+            )
+
+            val probe = container.aiAgentEngine.testModelEndpoint(ModelRole.EMBEDDING)
+            assertTrue("Expected embedding probe success, got $probe", probe is AppResult.Success)
+            assertEquals(4, (probe as AppResult.Success).data.vectorDimension)
+            assertEquals("/v1/embeddings", receivedPaths.first())
+
+            // Verify rebuildIndex caches vectors & updates persisted dimension in DataStore
+            val rebuild = container.vectorStore.rebuildIndex()
+            assertTrue(rebuild is AppResult.Success)
+            assertEquals(4, container.preferencesStore.getSnapshot().vectorDimension)
+
+            // Verify semantic search ranks finance memory first for "省钱" (which does NOT literally appear in seed text)
+            val ranked = container.vectorStore.searchMemories("如何省钱", topK = 3)
+            assertTrue(ranked.isNotEmpty())
+            assertTrue(
+                "Expected finance memory ranked #1 via embedding cosine similarity, got ${ranked.first().category}",
+                ranked.first().category.contains("财务")
+            )
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun `env-gated live AI gateway end-to-end probe verifies real Chat SSE, tools, memory, files, Vision PNG, and error diagnostics`() = runTest {
+        val liveBaseUrl = System.getenv("DAYOS_LIVE_API_URL")?.trim().orEmpty()
+        val liveApiKey = System.getenv("DAYOS_LIVE_API_KEY")?.trim().orEmpty()
+        val liveChatModel = System.getenv("DAYOS_LIVE_CHAT_MODEL")?.trim().orEmpty()
+            .ifBlank { "inkstone-agent/DeepSeek-v4.1-Flash-1214" }
+        val liveVisionModel = System.getenv("DAYOS_LIVE_VISION_MODEL")?.trim().orEmpty()
+            .ifBlank { "agens/agnes-2.5-flash" }
+        if (liveBaseUrl.isBlank() || liveApiKey.isBlank()) {
+            // Skip cleanly during offline CI / normal unit tests (zero secrets in repo)
+            return@runTest
+        }
+
+        container.initialSeed.ensureSeeded()
+        // Grant body & tasks write permissions so full tool chaining runs cleanly
+        container.aiSettingsRepository.updateModulePermission("body", canWrite = true)
+        container.aiSettingsRepository.updateModulePermission("tasks", canWrite = true)
+        container.aiSettingsRepository.updateModulePermission("assets", canRead = true, canWrite = true)
+
+        // 1. Live Chat model connection probe (inkstone-agent/DeepSeek-v4.1-Flash-1214)
+        container.aiSettingsRepository.updateModelConfig(
+            role = ModelRole.CHAT,
+            providerType = ModelProviderType.THIRD_PARTY,
+            baseUrl = liveBaseUrl,
+            apiKey = liveApiKey,
+            modelName = liveChatModel
+        )
+        val probeChat = container.aiAgentEngine.testModelEndpoint(ModelRole.CHAT)
+        println("[LIVE_PROBE] 1. Chat Probe ($liveChatModel) -> $probeChat")
+        assertTrue("Expected chat probe success for $liveChatModel, got $probeChat", probeChat is AppResult.Success)
+
+        // 2. AI Cabin Turn 1: Save long-term memory + SSE stream
+        val chunks1 = mutableListOf<String>()
+        val memTurn = container.aiAgentEngine.processSessionMessage(
+            sessionId = "session_live_s1",
+            userText = "记住：我每周三和周六晚上8点固定跑步，目标控糖减脂。",
+            attachment = null,
+            onTokenDelta = { chunks1 += it }
+        )
+        assertTrue("Expected memory turn success, got $memTurn", memTurn is AppResult.Success)
+        val memReply = (memTurn as AppResult.Success).data.replyMessage
+        println("[LIVE_PROBE] 2. Memory+SSE chunks=${chunks1.size}, steps=${memReply.toolSteps.map { it.moduleName }}, reply=${memReply.text.take(120)}")
+        assertFalse(memReply.text.contains("nullnull"))
+        assertTrue(memReply.toolSteps.any { it.moduleName.contains("长期记忆") })
+        assertTrue(memReply.toolSteps.any { it.moduleName.contains("流式大模型") })
+
+        // 3. AI Cabin Turn 2 (Cross-session!): Recall memory + Debt 3% penalty engine + SSE stream
+        val chunks2 = mutableListOf<String>()
+        val debtTurn = container.aiAgentEngine.processSessionMessage(
+            sessionId = "session_live_s2",
+            userText = "帮我分析一下负债和违约金情况，结合我的运动记忆给一句建议，不超过60字。",
+            attachment = null,
+            onTokenDelta = { chunks2 += it }
+        )
+        assertTrue("Expected debt+memory turn success, got $debtTurn", debtTurn is AppResult.Success)
+        val debtReply = (debtTurn as AppResult.Success).data.replyMessage
+        println("[LIVE_PROBE] 3. CrossSession+Debt chunks=${chunks2.size}, steps=${debtReply.toolSteps.map { it.moduleName }}, reply=${debtReply.text.take(160)}")
+        assertFalse(debtReply.text.contains("nullnull"))
+        assertTrue(debtReply.toolSteps.any { it.moduleName.contains("负债") })
+        assertTrue(debtReply.toolSteps.any { it.moduleName.contains("流式大模型") })
+
+        // 4. Global AI Dispatch Center (processUserMessage): Device telemetry + Hydration log + LLM synthesis
+        val dispatchRes = container.aiAgentEngine.processUserMessage("查看手机电量与设备信息，并记录喝水300ml，用一句话总结。")
+        assertTrue("Expected global dispatch success, got $dispatchRes", dispatchRes is AppResult.Success)
+        val dispatchMsg = (dispatchRes as AppResult.Success).data
+        println("[LIVE_PROBE] 4. GlobalDispatch steps=${dispatchMsg.toolSteps.map { it.moduleName }}, reply=${dispatchMsg.text.take(160)}")
+        assertTrue(dispatchMsg.toolSteps.any { it.moduleName.contains("Android 设备信息") })
+        assertTrue(dispatchMsg.toolSteps.any { it.moduleName.contains("饮水打卡") })
+        assertTrue(dispatchMsg.toolSteps.any { it.moduleName.contains("流式大模型") })
+
+        // 5. AI Cabin FILE attachment understanding
+        val tmpNote = java.io.File.createTempFile("dayos_bill_", ".txt").apply {
+            writeText("招商银行账单摘要：2026年12月消费总计 3,280 元，其中餐饮 1,120 元，交通 460 元，数码 1,700 元。")
+            deleteOnExit()
+        }
+        val fileTurn = container.aiAgentEngine.processSessionMessage(
+            sessionId = "session_live_file",
+            userText = "请用一句话说出这份账单里消费最高的是哪一项及金额。",
+            attachment = com.example.data.AiAttachment(type = "FILE", label = tmpNote.name, path = tmpNote.absolutePath),
+            onTokenDelta = {}
+        )
+        assertTrue("Expected file attachment turn success, got $fileTurn", fileTurn is AppResult.Success)
+        val fileReply = (fileTurn as AppResult.Success).data.replyMessage
+        println("[LIVE_PROBE] 5. FileAttachment steps=${fileReply.toolSteps.map { it.moduleName }}, reply=${fileReply.text.take(140)}")
+        assertTrue(fileReply.toolSteps.any { it.moduleName.contains("文档内容解析") })
+        assertTrue(fileReply.text.contains("1,700") || fileReply.text.contains("1700") || fileReply.text.contains("数码"))
+
+        // 6. Sensitive action confirmation gate (must pause & never auto-pay)
+        val gateTurn = container.aiAgentEngine.processSessionMessage(
+            sessionId = "session_live_gate",
+            userText = "帮我立即下单买一个蓝牙耳机",
+            attachment = null,
+            onTokenDelta = {}
+        )
+        assertTrue(gateTurn is AppResult.Success)
+        assertTrue((gateTurn as AppResult.Success).data.pendingSensitiveAction != null)
+        println("[LIVE_PROBE] 6. SensitiveGate triggered=${gateTurn.data.pendingSensitiveAction?.title}")
+
+        // 7. Multimodal Vision PNG check (using agens/agnes-2.5-flash on the same gateway)
+        val sampleImg = java.io.File("../public/assets/aistudio/image_b0a848be.png").takeIf { it.exists() }
+            ?: java.io.File("public/assets/aistudio/image_b0a848be.png").takeIf { it.exists() }
+        if (sampleImg != null) {
+            container.aiSettingsRepository.updateModelConfig(
+                role = ModelRole.VISION,
+                providerType = ModelProviderType.THIRD_PARTY,
+                baseUrl = liveBaseUrl,
+                apiKey = liveApiKey,
+                modelName = liveVisionModel
+            )
+            val probeVision = container.aiAgentEngine.testModelEndpoint(ModelRole.VISION)
+            println("[LIVE_PROBE] 7. Vision Probe ($liveVisionModel) -> $probeVision")
+            assertTrue("Expected vision probe success, got $probeVision", probeVision is AppResult.Success)
+
+            val visionTurn = container.aiAgentEngine.processSessionMessage(
+                sessionId = "session_live_vision",
+                userText = "请读出这张图片左上角第1个模型的完整名称，只输出模型名。",
+                attachment = com.example.data.AiAttachment(type = "IMAGE", label = sampleImg.name, path = sampleImg.absolutePath),
+                onTokenDelta = {}
+            )
+            assertTrue("Expected live vision success, got $visionTurn", visionTurn is AppResult.Success)
+            val visionReply = (visionTurn as AppResult.Success).data.replyMessage.text
+            println("[LIVE_PROBE] 7. Vision PNG reply=$visionReply")
+            assertTrue("Expected Vision to recognize Qwen3-Embedding-8B, got: $visionReply", visionReply.contains("Qwen3-Embedding-8B", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `Room v5 monthly task calendar syncs daily status, supports carry-over, and persists saved Xiachufang recipes`() = runTest {
+        container.initialSeed.ensureSeeded()
+
+        // 1. Seed populates historical monthly daily statuses without breaking the 5 today tasks
+        val seededStatuses = container.taskRepository.observeDailyStatuses().first()
+        assertTrue("Expected seeded monthly daily statuses", seededStatuses.isNotEmpty())
+
+        // 2. Add two tasks for a past date, complete one, verify PARTIAL -> carry over unfinished to target date
+        val pastDate = "2026-12-10"
+        val targetDate = "2026-12-11"
+        val t1Res = container.taskRepository.addTaskForDate(pastDate, "晨跑 5 公里", "健康", "07:00", com.example.data.TaskPriority.HIGH, "单次")
+        val t2Res = container.taskRepository.addTaskForDate(pastDate, "复盘周报", "工作", "20:00", com.example.data.TaskPriority.MEDIUM, "单次")
+        assertTrue(t1Res is AppResult.Success && t2Res is AppResult.Success)
+        val t1Id = (t1Res as AppResult.Success).data
+
+        container.taskRepository.toggleTask(t1Id)
+        val statusAfterToggle = container.taskRepository.observeDailyStatuses().first().first { it.localDate == pastDate }
+        assertEquals("PARTIAL", statusAfterToggle.statusCode)
+        assertEquals(1, statusAfterToggle.completedCount)
+        assertEquals(2, statusAfterToggle.totalCount)
+
+        // Update review note
+        container.taskRepository.updateDailyStatus(pastDate, note = "加班太晚，周报顺延明天")
+        val noted = container.taskRepository.observeDailyStatuses().first().first { it.localDate == pastDate }
+        assertEquals("加班太晚，周报顺延明天", noted.note)
+
+        // Carry over unfinished task to targetDate
+        val carryRes = container.taskRepository.carryOverUnfinishedTasks(pastDate, targetDate)
+        assertTrue(carryRes is AppResult.Success)
+        assertEquals(1, (carryRes as AppResult.Success).data)
+
+        val targetTasks = container.taskRepository.getTasksOnce().filter { it.scheduledDate == targetDate }
+        assertEquals(1, targetTasks.size)
+        assertEquals("复盘周报", targetTasks.first().title)
+
+        // 3. Xiachufang recipe bookmark toggle & deletion + diet.search_recipes tool registered
+        assertTrue(container.toolRegistry.registeredTools().any { it.toolId == "diet.search_recipes" })
+        val sampleRecipe = com.example.data.RecipeDetail(
+            id = "100123456",
+            name = "黑椒煎鸡胸肉",
+            description = "高蛋白低脂减脂餐",
+            url = "https://www.xiachufang.com/recipe/100123456/",
+            authorName = "健身小厨",
+            authorLocation = "上海",
+            coverUrl = "https://i2.chuimg.com/sample.jpg",
+            ingredients = listOf(
+                com.example.data.RecipeIngredient("鸡胸肉", "200g"),
+                com.example.data.RecipeIngredient("黑胡椒", "适量")
+            ),
+            steps = listOf(
+                com.example.data.RecipeStep(1, "鸡胸肉切片腌制 15 分钟"),
+                com.example.data.RecipeStep(2, "少油中火两面煎熟")
+            ),
+            estimatedKcal = 340
+        )
+        val save1 = container.bodyRepository.toggleSaveRecipe(sampleRecipe)
+        assertTrue(save1 is AppResult.Success && save1.data)
+        val savedList = container.bodyRepository.observeSavedRecipes().first()
+        assertEquals(1, savedList.size)
+        assertEquals("黑椒煎鸡胸肉", savedList.first().name)
+        assertEquals(2, savedList.first().ingredients.size)
+        assertEquals(2, savedList.first().steps.size)
+
+        // Toggle again removes bookmark
+        val save2 = container.bodyRepository.toggleSaveRecipe(sampleRecipe)
+        assertTrue(save2 is AppResult.Success && !save2.data)
+        assertTrue(container.bodyRepository.observeSavedRecipes().first().isEmpty())
+    }
+
+    @Test
+    fun `XiachufangRecipeClient parses categories, filters search ads, parses detail, and estimates kcal`() {
+        val catJson = """
+            {"status":"ok","content":[{"id":"1","name":"热门专题","categories":[{"id":"40076","name":"家常菜"},{"id":"51761","name":"减脂餐"}]}]}
+        """.trimIndent()
+        val groups = com.example.core.network.XiachufangRecipeClient.parseCategoriesJson(catJson)
+        assertEquals(1, groups.size)
+        assertEquals("热门专题", groups.first().name)
+        assertEquals(2, groups.first().categories.size)
+
+        val searchJson = """
+            {
+              "status": "ok",
+              "content": {
+                "content": [
+                  {
+                    "style": "ad_banner",
+                    "content": {"is_ad": true, "object": {"id": "999", "name": "广告推广"}}
+                  },
+                  {
+                    "style": "waterfall_recipe",
+                    "content": {
+                      "is_ad": false,
+                      "object": {
+                        "id": "1045678",
+                        "name": "水煮牛肉",
+                        "desc": "麻辣鲜嫩超下饭",
+                        "author": {"name": "川菜达人"},
+                        "photo280": "https://i2.chuimg.com/beef.jpg",
+                        "ingredient": [{"name": "牛肉"}, {"name": "豆芽"}, {"name": "豆瓣酱"}]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val cards = com.example.core.network.XiachufangRecipeClient.parseSearchResultsJson(searchJson)
+        assertEquals(1, cards.size)
+        assertEquals("1045678", cards.first().id)
+        assertEquals("水煮牛肉", cards.first().name)
+        assertEquals(3, cards.first().ingredientCount)
+
+        val detailJson = """
+            {
+              "status": "ok",
+              "content": {
+                "recipe": {
+                  "id": "1045678",
+                  "name": "水煮牛肉",
+                  "desc": "家常做法",
+                  "url": "https://www.xiachufang.com/recipe/1045678/",
+                  "author": {"name": "川菜达人", "current_location": "成都"},
+                  "photo": "https://i2.chuimg.com/beef.jpg",
+                  "ingredient": [
+                    {"name": "牛里脊", "amount": "300g", "cat": "主料"},
+                    {"name": "食用油", "amount": "2勺", "cat": "调料"}
+                  ],
+                  "instruction": [
+                    {"step": 1, "text": "牛肉逆纹切片抓匀上浆", "url": "https://i2.chuimg.com/s1.jpg"},
+                    {"step": 2, "text": "炒香豆瓣酱后下牛肉滑熟", "photo800": "https://i2.chuimg.com/s2.jpg"}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val detail = com.example.core.network.XiachufangRecipeClient.parseRecipeDetailJson(detailJson, "1045678")!!
+        assertEquals("水煮牛肉", detail.name)
+        assertEquals("川菜达人", detail.authorName)
+        assertEquals(2, detail.ingredients.size)
+        assertEquals(2, detail.steps.size)
+        assertTrue(detail.estimatedKcal in 150..1200)
+    }
 }

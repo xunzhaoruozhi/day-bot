@@ -307,7 +307,61 @@ class InitialLocalSeed(
                 HabitEntity("hab_4", "每日记账核对", "21:30", 24, today, now - 10_000L)
             )
         )
+
+        // Seed current-month daily task status history so Monthly Calendar immediately shows rich daily statuses
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+        val currentDay = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        val year = cal.get(java.util.Calendar.YEAR)
+        val month = cal.get(java.util.Calendar.MONTH) + 1
+        val monthKey = String.format(java.util.Locale.US, "%04d-%02d", year, month)
+        val seededStatuses = buildList {
+            for (d in 1 until currentDay) {
+                val dateStr = String.format(java.util.Locale.US, "%04d-%02d-%02d", year, month, d)
+                val (done, total, status, note) = when {
+                    d % 7 == 0 -> QuadStatus(0, 0, "REST", "周度弹性休息与恢复日")
+                    d % 9 == 0 -> QuadStatus(1, 5, "UNFINISHED", "临时加班未完成晚间训练与复盘")
+                    d % 4 == 0 -> QuadStatus(3, 5, "PARTIAL", "完成核心运动与饮食控制，2项待办顺延")
+                    else -> QuadStatus(5, 5, "COMPLETED", "当日任务全部达成，节奏稳定")
+                }
+                add(
+                    com.example.data.local.entity.DailyStatusEntity(
+                        localDate = dateStr,
+                        monthKey = monthKey,
+                        completedCount = done,
+                        totalCount = total,
+                        statusCode = status,
+                        waterMl = if (status == "UNFINISHED") 1400 else 2200,
+                        dietKcal = if (status == "REST") 1980 else 1820,
+                        sleepScore = if (status == "UNFINISHED") 74 else 87,
+                        note = note,
+                        updatedAtMs = now - (currentDay - d) * 86_400_000L
+                    )
+                )
+            }
+            add(
+                com.example.data.local.entity.DailyStatusEntity(
+                    localDate = today,
+                    monthKey = monthKey,
+                    completedCount = 3,
+                    totalCount = 5,
+                    statusCode = "PARTIAL",
+                    waterMl = 1800,
+                    dietKcal = 1350,
+                    sleepScore = 86,
+                    note = "今日剩余 2 项任务待完成（财务对账 + 23:00 入睡）",
+                    updatedAtMs = now
+                )
+            )
+        }
+        dao.upsertDailyStatuses(seededStatuses)
     }
+
+    private data class QuadStatus(
+        val done: Int,
+        val total: Int,
+        val status: String,
+        val note: String
+    )
 
     private suspend fun seedAssets(now: Long, today: String) {
         val dao = database.assetDao()

@@ -81,9 +81,15 @@ fun TasksScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var priorityFilter by remember { mutableStateOf<TaskPriority?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var addDialogTargetDate by remember { mutableStateOf(com.example.core.common.TimeSpec.todayIso()) }
 
-    val doneCount = state.tasks.count { it.completed }
-    val completionRatio = if (state.tasks.isEmpty()) 0f else doneCount / state.tasks.size.toFloat()
+    val todayIso = remember { com.example.core.common.TimeSpec.todayIso() }
+    val todayTasks = remember(state.tasks, todayIso) {
+        state.tasks.filter { it.scheduledDate.isBlank() || it.scheduledDate == todayIso }
+    }
+    val doneCount = todayTasks.count { it.completed }
+    val unfinishedTodayCount = todayTasks.count { !it.completed }
+    val completionRatio = if (todayTasks.isEmpty()) 0f else doneCount / todayTasks.size.toFloat()
 
     Column(
         modifier = Modifier
@@ -92,11 +98,14 @@ fun TasksScreen(
     ) {
         DayOsTopBar(
             title = "日常任务",
-            subtitle = "待办排程 · 重复规则 · 习惯打卡",
+            subtitle = "待办排程 · 习惯打卡 · 月度日历统计",
             onBack = onBack,
             trailing = {
                 IconButton(
-                    onClick = { showAddDialog = true },
+                    onClick = {
+                        addDialogTargetDate = todayIso
+                        showAddDialog = true
+                    },
                     modifier = Modifier.testTag("tasks_add_button")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "新增任务", tint = MintDeep)
@@ -105,7 +114,7 @@ fun TasksScreen(
         )
 
         DayOsSegmentedTabs(
-            tabs = listOf("今日待办", "习惯打卡"),
+            tabs = listOf("今日待办", "习惯打卡", "月度日历"),
             selectedIndex = selectedTab,
             onSelect = { selectedTab = it },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -116,34 +125,59 @@ fun TasksScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                DayOsCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("今日执行进度", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                            Text("已完成 $doneCount / ${state.tasks.size} 项任务", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            if (selectedTab != 2) {
+                item {
+                    DayOsCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("今日执行进度", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                Text("已完成 $doneCount / ${todayTasks.size} 项任务", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                            Text(
+                                text = "${(completionRatio * 100).toInt()}%",
+                                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MintDeep
+                            )
                         }
-                        Text(
-                            text = "${(completionRatio * 100).toInt()}%",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MintDeep
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { completionRatio },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = MintPrimary,
+                            trackColor = Color(0xFFE5EFF5),
+                            strokeCap = StrokeCap.Round
                         )
+                        if (unfinishedTodayCount > 0) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                onClick = { selectedTab = 2 },
+                                shape = RoundedCornerShape(12.dp),
+                                color = StatusWarnBg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tasks_open_calendar_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "今日还有 $unfinishedTodayCount 项未完成，点此查看月度日历与一键顺延 →",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StatusWarn
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LinearProgressIndicator(
-                        progress = { completionRatio },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(999.dp)),
-                        color = MintPrimary,
-                        trackColor = Color(0xFFE5EFF5),
-                        strokeCap = StrokeCap.Round
-                    )
                 }
             }
 
@@ -159,7 +193,7 @@ fun TasksScreen(
                     }
                 }
 
-                val filtered = state.tasks.filter { priorityFilter == null || it.priority == priorityFilter }
+                val filtered = todayTasks.filter { priorityFilter == null || it.priority == priorityFilter }
                 items(filtered, key = { it.id }) { task ->
                     val (pColor, pBg) = when (task.priority) {
                         TaskPriority.HIGH -> StatusDanger to StatusDangerBg
@@ -209,7 +243,7 @@ fun TasksScreen(
                         }
                     }
                 }
-            } else {
+            } else if (selectedTab == 1) {
                 items(state.habits, key = { it.id }) { habit ->
                     DayOsCard(
                         onClick = { viewModel.toggleHabit(habit.id) },
@@ -256,6 +290,17 @@ fun TasksScreen(
                         }
                     }
                 }
+            } else {
+                item {
+                    TaskMonthlyCalendarSection(
+                        state = state,
+                        viewModel = viewModel,
+                        onRequestAddTaskForDate = { targetDate ->
+                            addDialogTargetDate = targetDate
+                            showAddDialog = true
+                        }
+                    )
+                }
             }
 
             item { Spacer(modifier = Modifier.height(14.dp)) }
@@ -272,7 +317,7 @@ fun TasksScreen(
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = CardWhite,
-            title = { Text("新建日常任务") },
+            title = { Text("新建任务 ($addDialogTargetDate)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -315,7 +360,11 @@ fun TasksScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val t = title.ifBlank { "晚间 20 分钟计划回顾" }
-                    viewModel.addTask(t, category, time, TaskPriority.entries[priorityIdx], repeatRule)
+                    if (addDialogTargetDate == todayIso) {
+                        viewModel.addTask(t, category, time, TaskPriority.entries[priorityIdx], repeatRule)
+                    } else {
+                        viewModel.addTaskForDate(addDialogTargetDate, t, category, time, TaskPriority.entries[priorityIdx], repeatRule)
+                    }
                     showAddDialog = false
                 }) {
                     Text("创建", color = MintDeep)

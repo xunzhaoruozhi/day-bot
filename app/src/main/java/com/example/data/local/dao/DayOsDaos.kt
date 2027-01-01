@@ -19,6 +19,7 @@ import com.example.data.local.entity.AssetTransactionEntity
 import com.example.data.local.entity.BodyMeasurementEntity
 import com.example.data.local.entity.BodyMetricEntity
 import com.example.data.local.entity.ChannelIntegrationEntity
+import com.example.data.local.entity.DailyStatusEntity
 import com.example.data.local.entity.DiaryEntryEntity
 import com.example.data.local.entity.DietLogEntity
 import com.example.data.local.entity.ExerciseLogEntity
@@ -33,6 +34,7 @@ import com.example.data.local.entity.PlanEntity
 import com.example.data.local.entity.PlanMaintenanceRecordEntity
 import com.example.data.local.entity.PlanMilestoneEntity
 import com.example.data.local.entity.ProjectItemEntity
+import com.example.data.local.entity.SavedRecipeEntity
 import com.example.data.local.entity.SleepAudioEventEntity
 import com.example.data.local.entity.SleepRecordEntity
 import com.example.data.local.entity.StorageItemEntity
@@ -151,6 +153,18 @@ interface BodyAndSleepDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSleepAudioEvents(events: List<SleepAudioEventEntity>)
+
+    @Query("SELECT * FROM saved_recipes ORDER BY savedAtMs DESC")
+    fun observeSavedRecipes(): Flow<List<SavedRecipeEntity>>
+
+    @Query("SELECT * FROM saved_recipes WHERE id = :recipeId LIMIT 1")
+    suspend fun getSavedRecipeOnce(recipeId: String): SavedRecipeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedRecipe(recipe: SavedRecipeEntity)
+
+    @Query("DELETE FROM saved_recipes WHERE id = :recipeId")
+    suspend fun deleteSavedRecipeById(recipeId: String)
 }
 
 @Dao
@@ -252,6 +266,21 @@ interface TaskAndHabitDao {
 
     @Query("DELETE FROM habits WHERE id = :habitId")
     suspend fun deleteHabitById(habitId: String)
+
+    @Query("SELECT * FROM tasks WHERE scheduledDate = :localDate ORDER BY completed ASC, createdAtMs DESC")
+    suspend fun getTasksForDateOnce(localDate: String): List<TaskEntity>
+
+    @Query("SELECT * FROM daily_statuses ORDER BY localDate ASC")
+    fun observeDailyStatuses(): Flow<List<DailyStatusEntity>>
+
+    @Query("SELECT * FROM daily_statuses WHERE localDate = :localDate LIMIT 1")
+    suspend fun getDailyStatusOnce(localDate: String): DailyStatusEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyStatuses(items: List<DailyStatusEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyStatus(item: DailyStatusEntity)
 }
 
 @Dao

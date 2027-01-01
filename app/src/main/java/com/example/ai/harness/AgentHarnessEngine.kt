@@ -343,7 +343,10 @@ class AgentHarnessEngine(
                 is AppResult.Failure -> steps += AiToolStep("负债分析", r.error.userMessage, "受限")
             }
         } else if (containsAny(effectivePrompt, "资产", "预算", "支出", "花销", "记一笔")) {
-            val amountMatch = Regex("""(\d+(?:\.\d{1,2})?)\s*元?""").find(effectivePrompt)
+            val amountMatch = Regex("""(\d+(?:\.\d{1,2})?)\s*(?:元|块|¥)""").find(effectivePrompt)
+                ?: if (!containsAny(effectivePrompt, "ml", "毫升", "喝水", "饮水")) {
+                    Regex("""(\d+(?:\.\d{1,2})?)""").find(effectivePrompt)
+                } else null
             if (effectivePrompt.contains("记一笔") && amountMatch != null) {
                 val yuan = amountMatch.groupValues[1]
                 when (val r = toolRegistry.invokeGuarded("assets.record_expense", mapOf("title" to effectivePrompt.take(18), "amountYuan" to yuan))) {
@@ -353,7 +356,7 @@ class AgentHarnessEngine(
                     }
                     is AppResult.Failure -> steps += AiToolStep("本地账本记账", r.error.userMessage, "受限")
                 }
-            } else {
+            } else if (containsAny(effectivePrompt, "资产", "预算", "支出", "花销")) {
                 when (val r = toolRegistry.invokeGuarded("assets.read_summary")) {
                     is AppResult.Success -> {
                         steps += AiToolStep("资产管理模块", r.data.summary)
@@ -404,6 +407,26 @@ class AgentHarnessEngine(
                 is AppResult.Failure -> steps += AiToolStep("身体与睡眠模块", r.error.userMessage, "受限")
             }
         }
+        if (containsAny(effectivePrompt, "菜谱", "食谱", "下厨房", "怎么做", "做法", "晚餐吃什么", "午餐吃什么", "早餐吃什么")) {
+            val recipeKeyword = effectivePrompt
+                .replace(Regex("(帮我|请|在下厨房|下厨房|搜一下|搜索|查一下|找一下|推荐|菜谱|食谱|怎么做|的做法|做法|怎么烧|怎么炒)"), "")
+                .trim('？', '?', '。', '，', ' ', '：', ':')
+                .ifBlank {
+                    when {
+                        effectivePrompt.contains("早餐") -> "快手早餐"
+                        effectivePrompt.contains("减脂") -> "减脂鸡胸肉"
+                        effectivePrompt.contains("汤") -> "低脂汤"
+                        else -> "家常菜"
+                    }
+                }
+            when (val r = toolRegistry.invokeGuarded("diet.search_recipes", mapOf("keyword" to recipeKeyword))) {
+                is AppResult.Success -> {
+                    steps += AiToolStep("下厨房实时菜谱", r.data.summary)
+                    toolOutputs += r.data.payload["recipes"].orEmpty().ifBlank { r.data.summary }
+                }
+                is AppResult.Failure -> steps += AiToolStep("下厨房实时菜谱", r.error.userMessage, "受限")
+            }
+        }
 
         // 5. Read attached file or encode image / screen capture for multimodal understanding
         var imageBase64: String? = null
@@ -429,6 +452,7 @@ class AgentHarnessEngine(
             ?: settings.models.firstOrNull { it.role == ModelRole.CHAT && it.connected }
 
         var finalReplyText: String? = null
+        var remoteFailureReason: String? = null
         if (activeModel != null) {
             val profile = profileRepository.getProfileOnce()
             val pendingCount = taskRepository.getTasksOnce().count { !it.completed }
@@ -464,6 +488,7 @@ class AgentHarnessEngine(
                     finalReplyText = llmRes.data
                 }
                 is AppResult.Failure -> {
+                    remoteFailureReason = llmRes.error.userMessage
                     steps += AiToolStep("模型回退", "远程模型暂不可达（${llmRes.error.userMessage}），已使用本地 Harness 结果")
                 }
             }
@@ -475,7 +500,8 @@ class AgentHarnessEngine(
             toolOutputs = toolOutputs,
             fileSnippet = fileSnippet,
             hasImage = imageBase64 != null,
-            matchedMemoriesCount = ctx.matchedMemories.size
+            matchedMemoriesCount = ctx.matchedMemories.size,
+            remoteFailureReason = remoteFailureReason
         ).also { localText ->
             emitChunked(localText, onTokenDelta)
         }
@@ -618,8 +644,13 @@ class AgentHarnessEngine(
         toolOutputs: List<String>,
         fileSnippet: String,
         hasImage: Boolean,
-        matchedMemoriesCount: Int
+        matchedMemoriesCount: Int,
+        remoteFailureReason: String? = null
     ): String = buildString {
+        if (!remoteFailureReason.isNullOrBlank()) {
+            appendLine("⚠️ 远程模型调用失败：$remoteFailureReason")
+            appendLine("已自动回退至本地 Harness 结果：")
+        }
         if (toolOutputs.isNotEmpty()) {
             appendLine("已完成本机工具调度与执行：")
             toolOutputs.forEach { appendLine("• $it") }
@@ -628,10 +659,10 @@ class AgentHarnessEngine(
             appendLine("\n已读取附加文件摘要（前 260 字）：")
             appendLine(fileSnippet.take(260))
         }
-        if (hasImage) {
+        if (hasImage && remoteFailureReason.isNullOrBlank()) {
             appendLine("\n已捕获图片/屏幕画面。当前视觉大模型尚未配置连通，请在「AI 引擎中心」填入真实视觉模型 API Key（如 Qwen-VL / GPT-4o / Gemini）后即可深度识别屏幕商品价格、评价与图表细节。")
         }
-        if (toolOutputs.isEmpty() && fileSnippet.isBlank() && !hasImage) {
+        if (toolOutputs.isEmpty() && fileSnippet.isBlank() && !hasImage && remoteFailureReason.isNullOrBlank()) {
             val profile = profileRepository.getProfileOnce()
             val pendingCount = taskRepository.getTasksOnce().count { !it.completed }
             appendLine("收到！已为你同步本地上下文（累计连续打卡 ${profile.streakDays} 天，今日剩余 $pendingCount 项待办，召回 $matchedMemoriesCount 条长期记忆）。")
